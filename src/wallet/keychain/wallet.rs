@@ -189,6 +189,31 @@ impl KeychainWallet {
         }
     }
 
+    /// Finalizes the inputs of `psbt` this keychain has signed, leaving other inputs untouched.
+    ///
+    /// Unlike [`Self::finalize_psbt`], it returns the PSBT when some inputs belong to someone
+    /// else, as in a Payjoin proposal where the sender signs its inputs after the receiver.
+    pub async fn finalize_own_inputs(
+        &self,
+        mut psbt: psbt::PartiallySignedTransaction,
+    ) -> Result<psbt::PartiallySignedTransaction, BdkError> {
+        self.with_wallet(move |wallet| {
+            wallet.finalize_psbt(&mut psbt, SignOptions::default())?;
+            Ok::<_, BdkError>(psbt)
+        })
+        .await?
+    }
+
+    /// The PSBT input a signer needs to spend `outpoint`, with its witness UTXO and key
+    /// derivations, or `None` if the keychain does not know an unspent output at `outpoint`.
+    pub async fn psbt_input(&self, outpoint: OutPoint) -> Result<Option<psbt::Input>, BdkError> {
+        self.with_wallet(move |wallet| match wallet.get_utxo(outpoint)? {
+            Some(utxo) => Ok::<_, BdkError>(Some(wallet.get_psbt_input(utxo, None, true)?)),
+            None => Ok(None),
+        })
+        .await?
+    }
+
     #[instrument(name = "keychain_wallet.new_external_address", skip_all)]
     pub async fn new_external_address(&self) -> Result<bdk::wallet::AddressInfo, BdkError> {
         let addr = self
