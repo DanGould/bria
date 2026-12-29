@@ -17,9 +17,15 @@ use bitcoincore_rpc::{Client as BitcoindClient, RpcApi};
 use bria::{admin::*, primitives::*, profile::*, xpub::*};
 use rand::distributions::{Alphanumeric, DistString};
 
+pub fn pg_con() -> String {
+    std::env::var("PG_CON").unwrap_or_else(|_| {
+        let pg_host = std::env::var("PG_HOST").unwrap_or("localhost".to_string());
+        format!("postgres://user:password@{pg_host}:5432/pg")
+    })
+}
+
 pub async fn init_pool() -> anyhow::Result<sqlx::PgPool> {
-    let pg_host = std::env::var("PG_HOST").unwrap_or("localhost".to_string());
-    let pg_con = format!("postgres://user:password@{pg_host}:5432/pg");
+    let pg_con = pg_con();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(20)
         .connect(&pg_con)
@@ -57,13 +63,27 @@ pub async fn bitcoind_client() -> anyhow::Result<bitcoincore_rpc::Client> {
     ))
 }
 
+pub fn bitcoind_rpc() -> String {
+    std::env::var("BITCOIND_RPC").unwrap_or_else(|_| {
+        let bitcoind_host = std::env::var("BITCOIND_HOST").unwrap_or("localhost".to_string());
+        format!("{bitcoind_host}:18443")
+    })
+}
+
+pub fn electrum_url() -> String {
+    std::env::var("ELECTRUM_URL").unwrap_or_else(|_| {
+        let electrum_host = std::env::var("ELECTRUM_HOST").unwrap_or("localhost".to_string());
+        format!("{electrum_host}:50001")
+    })
+}
+
 pub async fn bitcoind_client_inner(wallet_name: &str) -> anyhow::Result<bitcoincore_rpc::Client> {
     use bitcoincore_rpc::Auth;
 
-    let bitcoind_host = std::env::var("BITCOIND_HOST").unwrap_or("localhost".to_string());
+    let bitcoind_rpc = bitcoind_rpc();
     {
         let client = BitcoindClient::new(
-            &format!("{bitcoind_host}:18443"),
+            &bitcoind_rpc,
             Auth::UserPass("rpcuser".to_string(), "rpcpassword".to_string()),
         )
         .context("BitcoindClient::new")?;
@@ -72,7 +92,7 @@ pub async fn bitcoind_client_inner(wallet_name: &str) -> anyhow::Result<bitcoinc
             .context("client.create_wallet - 1")?;
     }
     let client = BitcoindClient::new(
-        &format!("{bitcoind_host}:18443/wallet/{wallet_name}"),
+        &format!("{bitcoind_rpc}/wallet/{wallet_name}"),
         Auth::UserPass("rpcuser".to_string(), "rpcpassword".to_string()),
     )
     .context("BitcoindClient::new")?;
@@ -145,8 +165,7 @@ pub fn gen_blocks(bitcoind: &BitcoindClient, n: u64) -> anyhow::Result<()> {
 }
 
 pub async fn electrum_blockchain() -> anyhow::Result<ElectrumBlockchain> {
-    let electrum_host = std::env::var("ELECTRUM_HOST").unwrap_or("localhost".to_string());
-    let electrum_url = format!("{electrum_host}:50001");
+    let electrum_url = electrum_url();
 
     let cfg = ConfigBuilder::new().retry(10).timeout(Some(4)).build();
     let mut retries = 0;
@@ -218,13 +237,13 @@ fn read_to_base64(path: impl Into<std::path::PathBuf>) -> anyhow::Result<String>
 pub async fn bitcoind_signing_client() -> anyhow::Result<BitcoindRemoteSigner> {
     use bitcoincore_rpc::Auth;
 
-    let bitcoind_host = std::env::var("BITCOIND_HOST").unwrap_or("localhost".to_string());
+    let bitcoind_rpc = bitcoind_rpc();
     let wallet_name = format!(
         "wallet_{}",
         Alphanumeric.sample_string(&mut rand::thread_rng(), 6)
     );
     let client = BitcoindClient::new(
-        &format!("{bitcoind_host}:18443/wallet/{wallet_name}"),
+        &format!("{bitcoind_rpc}/wallet/{wallet_name}"),
         Auth::UserPass("rpcuser".to_string(), "rpcpassword".to_string()),
     )?;
 
@@ -254,7 +273,7 @@ pub async fn bitcoind_signing_client() -> anyhow::Result<BitcoindRemoteSigner> {
         .context("client.import_internal_descriptor")?;
 
     let cfg = BitcoindSignerConfig {
-        endpoint: format!("{bitcoind_host}:18443/wallet/{wallet_name}").to_string(),
+        endpoint: format!("{bitcoind_rpc}/wallet/{wallet_name}"),
         rpc_password: "rpcpassword".to_string(),
         rpc_user: "rpcuser".to_string(),
     };
