@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT payjoin_session_id FROM bria_payjoin_seen_inputs\n                   WHERE account_id = $1 AND tx_id = $2 AND vout = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "payjoin_session_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2c4f90a42ec14a542666ccafc67cf3d9fb4e1a2ef8c3659b9cf44a550295c129"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE bria_payjoin_sessions SET closed = TRUE, modified_at = NOW() WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2ec2fcaaea1c33dd0c4a1897b56e59b1cb24de9002ded23214ca6c07d65d907c"
+}

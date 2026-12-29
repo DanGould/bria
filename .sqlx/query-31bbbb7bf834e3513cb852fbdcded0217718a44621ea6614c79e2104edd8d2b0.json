@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.tx_id, u.vout FROM bria_utxos u\n               JOIN UNNEST($2::VARCHAR[], $3::INTEGER[]) AS o(tx_id, vout)\n               ON u.tx_id = o.tx_id AND u.vout = o.vout\n               WHERE u.account_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tx_id",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "vout",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "VarcharArray",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "31bbbb7bf834e3513cb852fbdcded0217718a44621ea6614c79e2104edd8d2b0"
+}
