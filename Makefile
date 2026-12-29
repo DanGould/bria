@@ -49,5 +49,11 @@ e2e-tests-in-container:
 	SQLX_OFFLINE=true cargo build --locked
 	bats --setup-suite-file tests/e2e/ci_setup_suite.bash --abort -t tests/e2e
 
+# Runs the payjoin cut-through demo on regtest and prints the transactions it made.
+# Needs the dependencies up and the database migrated (make reset-deps). See docs/payjoin-cut-through.md.
+payjoin-demo:
+	cargo test --locked --test payjoin -- --nocapture --test-threads=1 \
+		payjoin_pays_queued_payouts fallback_returns_payouts_to_queue
+
 e2e: clean-deps build start-deps
 	bats --setup-suite-file tests/e2e/ci_setup_suite.bash --abort -t tests/e2e
