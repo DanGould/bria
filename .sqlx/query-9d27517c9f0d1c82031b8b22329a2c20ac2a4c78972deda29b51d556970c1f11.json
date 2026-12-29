@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                      SELECT b.id, b.wallet_id, e.sequence, e.event\n                      FROM bria_payouts b\n                      JOIN bria_payout_events e ON b.id = e.id\n                      WHERE b.batch_id IS NULL AND b.account_id = $1 AND b.payout_queue_id = $2\n                      ORDER BY b.created_at, b.id, e.sequence",
+  "query": "\n                      SELECT b.id, b.wallet_id, e.sequence, e.event\n                      FROM bria_payouts b\n                      JOIN bria_payout_events e ON b.id = e.id\n                      WHERE b.batch_id IS NULL AND b.payjoin_session_id IS NULL\n                      AND b.account_id = $1 AND b.payout_queue_id = $2\n                      ORDER BY b.created_at, b.id, e.sequence",
   "describe": {
     "columns": [
       {
@@ -37,5 +37,5 @@
       false
     ]
   },
-  "hash": "bb0a5fab9e3a3d4f91313e2c598ab2a90399badcb8f50be68f7a5342f07b3f1b"
+  "hash": "9d27517c9f0d1c82031b8b22329a2c20ac2a4c78972deda29b51d556970c1f11"
 }

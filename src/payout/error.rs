@@ -12,6 +12,10 @@ pub enum PayoutError {
     ExternalIdNotFound,
     #[error("PayoutError - Payout is already committed to batch")]
     PayoutAlreadyCommitted,
+    #[error("PayoutError - Payout is reserved for a Payjoin")]
+    PayoutReservedForPayjoin,
+    #[error("PayoutError - Payout is not available for a Payjoin")]
+    PayoutNotAvailableForPayjoin,
     #[error("PayoutError - Payout is already cancelled")]
     PayoutAlreadyCancelled,
     #[error("PayoutError - external_id already exists")]

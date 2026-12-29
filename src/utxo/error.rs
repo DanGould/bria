@@ -12,4 +12,8 @@ pub enum UtxoError {
     UtxoDoesNotExistError,
     #[error("UtxoError - Failed to reserve all utxos for batch (expected {expected}, reserved {reserved})")]
     ReserveUtxosMismatch { expected: usize, reserved: usize },
+    #[error("UtxoError - Utxo is not available for a Payjoin")]
+    UtxoNotAvailableForPayjoin,
+    #[error("UtxoError - Invalid script hex")]
+    InvalidScriptHex,
 }

@@ -17,6 +17,15 @@ pub struct WalletUtxo {
     pub spending_batch_id: Option<BatchId>,
 }
 
+/// A settled UTXO that neither a batch nor a Payjoin session holds.
+#[derive(Debug, Clone)]
+pub struct PayjoinCandidateUtxo {
+    pub keychain_id: KeychainId,
+    pub outpoint: OutPoint,
+    pub value: Satoshis,
+    pub script_pubkey: ScriptBuf,
+}
+
 #[derive(Debug)]
 pub struct SettledUtxo {
     pub keychain_id: KeychainId,

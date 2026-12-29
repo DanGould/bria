@@ -13,6 +13,7 @@ pub struct ReservableUtxo {
     pub income_address: bool,
     pub outpoint: OutPoint,
     pub spending_batch_id: Option<BatchId>,
+    pub payjoin_session_id: Option<PayjoinSessionId>,
     pub utxo_settled_ledger_tx_id: Option<LedgerTransactionId>,
 }
 
@@ -22,6 +23,7 @@ struct ReservableUtxoRow {
     tx_id: String,
     vout: i32,
     spending_batch_id: Option<Uuid>,
+    payjoin_session_id: Option<Uuid>,
     income_settled_ledger_tx_id: Option<Uuid>,
 }
 
@@ -35,6 +37,7 @@ impl From<ReservableUtxoRow> for ReservableUtxo {
                 vout: row.vout as u32,
             },
             spending_batch_id: row.spending_batch_id.map(BatchId::from),
+            payjoin_session_id: row.payjoin_session_id.map(PayjoinSessionId::from),
             utxo_settled_ledger_tx_id: row
                 .income_settled_ledger_tx_id
                 .map(LedgerTransactionId::from),
@@ -300,7 +303,8 @@ impl UtxoRepo {
                     ReservableUtxoRow,
                     r#"SELECT keychain_id,
                        (kind = 'external') AS "income_address!",
-                       tx_id, vout, spending_batch_id, income_settled_ledger_tx_id
+                       tx_id, vout, spending_batch_id, payjoin_session_id,
+                       income_settled_ledger_tx_id
                        FROM bria_utxos
                        WHERE keychain_id = ANY($1) AND bdk_spent = false
                        FOR UPDATE"#,
@@ -314,7 +318,8 @@ impl UtxoRepo {
                     ReservableUtxoRow,
                     r#"SELECT keychain_id,
                        (kind = 'external') AS "income_address!",
-                       tx_id, vout, spending_batch_id, income_settled_ledger_tx_id
+                       tx_id, vout, spending_batch_id, payjoin_session_id,
+                       income_settled_ledger_tx_id
                        FROM bria_utxos
                        WHERE keychain_id = ANY($1) AND bdk_spent = false"#,
                     &uuids[..],
@@ -325,6 +330,83 @@ impl UtxoRepo {
         };
 
         Ok(rows.into_iter().map(ReservableUtxo::from).collect())
+    }
+
+    pub async fn find_payjoin_candidates(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        keychain_id: KeychainId,
+    ) -> Result<Vec<PayjoinCandidateUtxo>, UtxoError> {
+        let rows = sqlx::query!(
+            r#"SELECT tx_id, vout, value, script_hex
+               FROM bria_utxos
+               WHERE keychain_id = $1 AND bdk_spent = false
+               AND income_settled_ledger_tx_id IS NOT NULL
+               AND spending_batch_id IS NULL AND payjoin_session_id IS NULL
+               ORDER BY value DESC
+               FOR UPDATE"#,
+            Uuid::from(keychain_id)
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(PayjoinCandidateUtxo {
+                    keychain_id,
+                    outpoint: OutPoint {
+                        txid: row.tx_id.parse().expect("invalid txid in bria_utxos"),
+                        vout: row.vout as u32,
+                    },
+                    value: Satoshis::from(row.value),
+                    script_pubkey: ScriptBuf::from(
+                        hex::decode(&row.script_hex).map_err(|_| UtxoError::InvalidScriptHex)?,
+                    ),
+                })
+            })
+            .collect()
+    }
+
+    pub async fn reserve_for_payjoin(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account_id: AccountId,
+        payjoin_session_id: PayjoinSessionId,
+        utxos: &[(KeychainId, OutPoint)],
+    ) -> Result<(), UtxoError> {
+        let mut query_builder: QueryBuilder<Postgres> =
+            QueryBuilder::new("UPDATE bria_utxos SET payjoin_session_id = ");
+        query_builder.push_bind(payjoin_session_id);
+        query_builder.push(", modified_at = NOW() WHERE account_id = ");
+        query_builder.push_bind(account_id);
+        query_builder.push(
+            " AND bdk_spent = false AND spending_batch_id IS NULL AND payjoin_session_id IS NULL",
+        );
+        query_builder.push(" AND (keychain_id, tx_id, vout) IN");
+        query_builder.push_tuples(utxos, |mut builder, (keychain_id, outpoint)| {
+            builder.push_bind(*keychain_id);
+            builder.push_bind(outpoint.txid.to_string());
+            builder.push_bind(outpoint.vout as i32);
+        });
+        let res = query_builder.build().execute(&mut **tx).await?;
+        if res.rows_affected() != utxos.len() as u64 {
+            return Err(UtxoError::UtxoNotAvailableForPayjoin);
+        }
+        Ok(())
+    }
+
+    pub async fn release_payjoin_reservation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        payjoin_session_id: PayjoinSessionId,
+    ) -> Result<(), UtxoError> {
+        sqlx::query!(
+            r#"UPDATE bria_utxos SET payjoin_session_id = NULL, modified_at = NOW()
+               WHERE payjoin_session_id = $1"#,
+            payjoin_session_id as PayjoinSessionId,
+        )
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
     }
 
     pub async fn reserve_utxos_in_batch(

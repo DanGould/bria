@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT keychain_id,\n                       (kind = 'external') AS \"income_address!\",\n                       tx_id, vout, spending_batch_id, income_settled_ledger_tx_id\n                       FROM bria_utxos\n                       WHERE keychain_id = ANY($1) AND bdk_spent = false",
+  "query": "SELECT keychain_id,\n                       (kind = 'external') AS \"income_address!\",\n                       tx_id, vout, spending_batch_id, payjoin_session_id,\n                       income_settled_ledger_tx_id\n                       FROM bria_utxos\n                       WHERE keychain_id = ANY($1) AND bdk_spent = false",
   "describe": {
     "columns": [
       {
@@ -30,6 +30,11 @@
       },
       {
         "ordinal": 5,
+        "name": "payjoin_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
         "name": "income_settled_ledger_tx_id",
         "type_info": "Uuid"
       }
@@ -45,8 +50,9 @@
       false,
       false,
       true,
+      true,
       true
     ]
   },
-  "hash": "85193f8c91c2380f7ffa6a3eb7b8e0f4d4ca8a4383b40d7ebd62afb89505ce74"
+  "hash": "041f38998b6ebf4622705aad19c1c6bb489a12f981a8f91db28d519dac7b67b4"
 }

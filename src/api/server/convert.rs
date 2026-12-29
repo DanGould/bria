@@ -733,6 +733,9 @@ impl From<ApplicationError> for tonic::Status {
             ApplicationError::PayoutError(PayoutError::PayoutAlreadyCancelled) => {
                 tonic::Status::failed_precondition(err.to_string())
             }
+            ApplicationError::PayoutError(PayoutError::PayoutReservedForPayjoin) => {
+                tonic::Status::failed_precondition(err.to_string())
+            }
             ApplicationError::CouldNotParseAddress(_) => {
                 tonic::Status::invalid_argument(err.to_string())
             }

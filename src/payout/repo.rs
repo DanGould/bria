@@ -6,6 +6,9 @@ use std::collections::HashMap;
 use super::{entity::*, error::*, unbatched::*};
 use crate::{entity::*, primitives::*};
 
+/// Upper bound on the payouts one Payjoin session may hold.
+pub const MAX_PAYOUTS_PER_PAYJOIN: usize = 100;
+
 #[derive(Debug, Clone)]
 pub struct Payouts {
     pool: Pool<Postgres>,
@@ -24,6 +27,12 @@ pub enum PayoutSelectionMode {
 struct UnbatchedPayoutRow {
     id: uuid::Uuid,
     wallet_id: uuid::Uuid,
+    sequence: i32,
+    event: serde_json::Value,
+}
+
+struct PayoutEventRow {
+    id: uuid::Uuid,
     sequence: i32,
     event: serde_json::Value,
 }
@@ -135,7 +144,8 @@ impl Payouts {
                       SELECT b.id, b.wallet_id, e.sequence, e.event
                       FROM bria_payouts b
                       JOIN bria_payout_events e ON b.id = e.id
-                      WHERE b.batch_id IS NULL AND b.account_id = $1 AND b.payout_queue_id = $2
+                      WHERE b.batch_id IS NULL AND b.payjoin_session_id IS NULL
+                      AND b.account_id = $1 AND b.payout_queue_id = $2
                       ORDER BY b.created_at, b.id, e.sequence
                       FOR UPDATE"#,
                     account_id as AccountId,
@@ -151,7 +161,8 @@ impl Payouts {
                       SELECT b.id, b.wallet_id, e.sequence, e.event
                       FROM bria_payouts b
                       JOIN bria_payout_events e ON b.id = e.id
-                      WHERE b.batch_id IS NULL AND b.account_id = $1 AND b.payout_queue_id = $2
+                      WHERE b.batch_id IS NULL AND b.payjoin_session_id IS NULL
+                      AND b.account_id = $1 AND b.payout_queue_id = $2
                       ORDER BY b.created_at, b.id, e.sequence"#,
                     account_id as AccountId,
                     payout_queue_id as PayoutQueueId,
@@ -281,6 +292,192 @@ impl Payouts {
             }
         }
         Ok(payouts)
+    }
+
+    /// Reserves payouts for a Payjoin session, each paid at the given outpoint of the Payjoin
+    /// transaction. A reserved payout is invisible to [`Self::list_unbatched`] and cannot be
+    /// cancelled.
+    ///
+    /// Fails without reserving anything if any payout is batched, cancelled or already reserved.
+    #[instrument(name = "payouts.reserve_for_payjoin", skip(self, tx, payouts), err)]
+    pub async fn reserve_for_payjoin(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account_id: AccountId,
+        payjoin_session_id: PayjoinSessionId,
+        payouts: &HashMap<PayoutId, bitcoin::OutPoint>,
+    ) -> Result<(), PayoutError> {
+        let ids: Vec<PayoutId> = payouts.keys().copied().collect();
+        let mut entities = self.lock_for_payjoin(tx, account_id, &ids).await?;
+        if entities.len() != ids.len() {
+            return Err(PayoutError::PayoutNotAvailableForPayjoin);
+        }
+        for payout in entities.iter_mut() {
+            if payout.batch_id.is_some()
+                || payout.payjoin_session_id.is_some()
+                || payout.is_cancelled()
+            {
+                return Err(PayoutError::PayoutNotAvailableForPayjoin);
+            }
+            payout.events.push(PayoutEvent::ReservedForPayjoin {
+                payjoin_session_id,
+                outpoint: payouts[&payout.id],
+            });
+        }
+        self.persist_new_events(tx, &entities).await?;
+        let uuids: Vec<uuid::Uuid> = ids.into_iter().map(uuid::Uuid::from).collect();
+        sqlx::query!(
+            r#"UPDATE bria_payouts SET payjoin_session_id = $1 WHERE id = ANY($2)"#,
+            payjoin_session_id as PayjoinSessionId,
+            &uuids[..],
+        )
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Returns the payouts a Payjoin session holds to the queue.
+    #[instrument(name = "payouts.release_payjoin_reservation", skip(self, tx), err)]
+    pub async fn release_payjoin_reservation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account_id: AccountId,
+        payjoin_session_id: PayjoinSessionId,
+    ) -> Result<Vec<PayoutId>, PayoutError> {
+        let mut entities = self
+            .list_reserved_for_payjoin(tx, account_id, payjoin_session_id)
+            .await?;
+        for payout in entities.iter_mut() {
+            payout
+                .events
+                .push(PayoutEvent::PayjoinReservationReleased { payjoin_session_id });
+        }
+        self.persist_new_events(tx, &entities).await?;
+        let uuids: Vec<uuid::Uuid> = entities.iter().map(|p| uuid::Uuid::from(p.id)).collect();
+        sqlx::query!(
+            r#"UPDATE bria_payouts SET payjoin_session_id = NULL WHERE id = ANY($1)"#,
+            &uuids[..],
+        )
+        .execute(&mut **tx)
+        .await?;
+        Ok(entities.into_iter().map(|p| p.id).collect())
+    }
+
+    /// Records that the Payjoin transaction `tx_id` paid the payouts a session holds, each at the
+    /// output index it was reserved with. They stay reserved.
+    ///
+    /// `tx_id` is the confirmed transaction's, which differs from the proposal's when the
+    /// sender's signatures change a legacy input.
+    #[instrument(name = "payouts.paid_by_payjoin", skip(self, tx), err)]
+    pub async fn paid_by_payjoin(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account_id: AccountId,
+        payjoin_session_id: PayjoinSessionId,
+        tx_id: bitcoin::Txid,
+    ) -> Result<Vec<PayoutId>, PayoutError> {
+        let mut entities = self
+            .list_reserved_for_payjoin(tx, account_id, payjoin_session_id)
+            .await?;
+        for payout in entities.iter_mut() {
+            let outpoint = payout.events.iter().rev().find_map(|e| match e {
+                PayoutEvent::ReservedForPayjoin {
+                    payjoin_session_id: id,
+                    outpoint,
+                } if *id == payjoin_session_id => Some(bitcoin::OutPoint {
+                    txid: tx_id,
+                    vout: outpoint.vout,
+                }),
+                _ => None,
+            });
+            if let Some(outpoint) = outpoint {
+                payout.events.push(PayoutEvent::PaidByPayjoin {
+                    payjoin_session_id,
+                    outpoint,
+                });
+            }
+        }
+        self.persist_new_events(tx, &entities).await?;
+        Ok(entities.into_iter().map(|p| p.id).collect())
+    }
+
+    pub async fn list_reserved_for_payjoin(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account_id: AccountId,
+        payjoin_session_id: PayjoinSessionId,
+    ) -> Result<Vec<Payout>, PayoutError> {
+        let rows = sqlx::query_as!(
+            PayoutEventRow,
+            r#"
+              SELECT b.id, e.sequence, e.event
+              FROM bria_payouts b
+              JOIN bria_payout_events e ON b.id = e.id
+              WHERE b.account_id = $1 AND b.payjoin_session_id = $2
+              ORDER BY b.created_at, b.id, e.sequence
+              FOR UPDATE"#,
+            account_id as AccountId,
+            payjoin_session_id as PayjoinSessionId,
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        Self::payouts_from_rows(rows)
+    }
+
+    async fn lock_for_payjoin(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account_id: AccountId,
+        ids: &[PayoutId],
+    ) -> Result<Vec<Payout>, PayoutError> {
+        let uuids: Vec<uuid::Uuid> = ids.iter().copied().map(uuid::Uuid::from).collect();
+        let rows = sqlx::query_as!(
+            PayoutEventRow,
+            r#"
+              SELECT b.id, e.sequence, e.event
+              FROM bria_payouts b
+              JOIN bria_payout_events e ON b.id = e.id
+              WHERE b.account_id = $1 AND b.id = ANY($2)
+              ORDER BY b.created_at, b.id, e.sequence
+              FOR UPDATE"#,
+            account_id as AccountId,
+            &uuids[..],
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        Self::payouts_from_rows(rows)
+    }
+
+    /// Builds payouts from event rows that arrive grouped by payout and ordered by sequence.
+    fn payouts_from_rows(rows: Vec<PayoutEventRow>) -> Result<Vec<Payout>, PayoutError> {
+        let mut grouped: Vec<(uuid::Uuid, EntityEvents<PayoutEvent>)> = Vec::new();
+        for row in rows {
+            if grouped.last().map(|(id, _)| *id) != Some(row.id) {
+                grouped.push((row.id, EntityEvents::new()));
+            }
+            let (_, events) = grouped.last_mut().expect("pushed above");
+            events.load_event(row.sequence as usize, row.event)?;
+        }
+        grouped
+            .into_iter()
+            .map(|(_, events)| Ok(Payout::try_from(events)?))
+            .collect()
+    }
+
+    async fn persist_new_events(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        payouts: &[Payout],
+    ) -> Result<(), PayoutError> {
+        let events: Vec<_> = payouts
+            .iter()
+            .flat_map(|p| p.events.new_serialized_events(p.id))
+            .collect();
+        if events.is_empty() {
+            return Ok(());
+        }
+        EntityEvents::<PayoutEvent>::persist("bria_payout_events", tx, events.into_iter()).await?;
+        Ok(())
     }
 
     pub async fn update_unbatched(

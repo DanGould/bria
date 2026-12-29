@@ -29,6 +29,17 @@ pub enum PayoutEvent {
     Cancelled {
         executed_by: ProfileId,
     },
+    ReservedForPayjoin {
+        payjoin_session_id: PayjoinSessionId,
+        outpoint: bitcoin::OutPoint,
+    },
+    PayjoinReservationReleased {
+        payjoin_session_id: PayjoinSessionId,
+    },
+    PaidByPayjoin {
+        payjoin_session_id: PayjoinSessionId,
+        outpoint: bitcoin::OutPoint,
+    },
 }
 
 #[derive(Builder)]
@@ -42,6 +53,9 @@ pub struct Payout {
     pub batch_id: Option<BatchId>,
     #[builder(setter(into), default)]
     pub outpoint: Option<bitcoin::OutPoint>,
+    /// The Payjoin session holding this payout. A reserved payout is not batched or cancelled.
+    #[builder(setter(into), default)]
+    pub payjoin_session_id: Option<PayjoinSessionId>,
     pub satoshis: Satoshis,
     pub destination: PayoutDestination,
     pub external_id: String,
@@ -62,6 +76,9 @@ impl Payout {
         }
         if !skip_committed_check && self.is_already_committed() {
             return Err(PayoutError::PayoutAlreadyCommitted);
+        }
+        if self.payjoin_session_id.is_some() {
+            return Err(PayoutError::PayoutReservedForPayjoin);
         }
         self.events.push(PayoutEvent::Cancelled {
             executed_by: profile_id,
@@ -164,6 +181,17 @@ impl TryFrom<EntityEvents<PayoutEvent>> for Payout {
                 PayoutEvent::CommittedToBatch { batch_id, outpoint } => {
                     builder = builder.batch_id(*batch_id).outpoint(*outpoint);
                 }
+                PayoutEvent::ReservedForPayjoin {
+                    payjoin_session_id, ..
+                } => {
+                    builder = builder.payjoin_session_id(*payjoin_session_id);
+                }
+                PayoutEvent::PayjoinReservationReleased { .. } => {
+                    builder = builder.payjoin_session_id(None);
+                }
+                PayoutEvent::PaidByPayjoin { outpoint, .. } => {
+                    builder = builder.outpoint(*outpoint);
+                }
                 _ => (),
             }
         }
@@ -216,6 +244,42 @@ mod tests {
         let mut payout = Payout::try_from(events).unwrap();
         let result = payout.cancel_payout(payout.profile_id, false);
         assert!(matches!(result, Err(PayoutError::PayoutAlreadyCancelled)));
+    }
+
+    #[test]
+    fn errors_when_payout_reserved_for_payjoin() {
+        let mut events = init_events();
+        events.push(PayoutEvent::ReservedForPayjoin {
+            payjoin_session_id: PayjoinSessionId::new(),
+            outpoint: bitcoin::OutPoint {
+                txid: "4010e27ff7dc6d9c66a5657e6b3d94b4c4e394d968398d16fefe4637463d194d"
+                    .parse()
+                    .unwrap(),
+                vout: 1,
+            },
+        });
+        let mut payout = Payout::try_from(events).unwrap();
+        let result = payout.cancel_payout(payout.profile_id, false);
+        assert!(matches!(result, Err(PayoutError::PayoutReservedForPayjoin)));
+    }
+
+    #[test]
+    fn can_cancel_after_payjoin_reservation_released() {
+        let mut events = init_events();
+        let payjoin_session_id = PayjoinSessionId::new();
+        events.push(PayoutEvent::ReservedForPayjoin {
+            payjoin_session_id,
+            outpoint: bitcoin::OutPoint {
+                txid: "4010e27ff7dc6d9c66a5657e6b3d94b4c4e394d968398d16fefe4637463d194d"
+                    .parse()
+                    .unwrap(),
+                vout: 1,
+            },
+        });
+        events.push(PayoutEvent::PayjoinReservationReleased { payjoin_session_id });
+        let mut payout = Payout::try_from(events).unwrap();
+        assert!(payout.payjoin_session_id.is_none());
+        assert!(payout.cancel_payout(payout.profile_id, false).is_ok());
     }
 
     #[test]

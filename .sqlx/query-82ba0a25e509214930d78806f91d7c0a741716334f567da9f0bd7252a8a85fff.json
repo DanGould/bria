@@ -45,11 +45,16 @@
       },
       {
         "ordinal": 8,
+        "name": "payjoin_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
         "name": "sequence",
         "type_info": "Int4"
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "event",
         "type_info": "Jsonb"
       }
@@ -71,6 +76,7 @@
       false,
       false,
       false,
+      true,
       false,
       false
     ]

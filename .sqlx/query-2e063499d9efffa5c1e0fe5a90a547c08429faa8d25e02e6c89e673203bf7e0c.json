@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE bria_payouts SET payjoin_session_id = NULL WHERE id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2e063499d9efffa5c1e0fe5a90a547c08429faa8d25e02e6c89e673203bf7e0c"
+}

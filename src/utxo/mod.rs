@@ -235,10 +235,14 @@ impl Utxos {
 
         // We need to tell bdk which utxos not to select.
         // If we have included it in a batch OR
+        // a Payjoin proposal spends it OR
         // it isn't confirmed / settled yet
         // we need to flag it to bdk
         let filtered_utxos = reservable_utxos.into_iter().filter_map(|utxo| {
-            if utxo.spending_batch_id.is_some() || utxo.utxo_settled_ledger_tx_id.is_none() {
+            if utxo.spending_batch_id.is_some()
+                || utxo.payjoin_session_id.is_some()
+                || utxo.utxo_settled_ledger_tx_id.is_none()
+            {
                 Some((utxo.keychain_id, utxo.outpoint))
             } else {
                 None
@@ -251,6 +255,44 @@ impl Utxos {
         }
 
         Ok(outpoints_map)
+    }
+
+    /// Settled UTXOs of the keychain that a Payjoin proposal may spend, largest first, locked
+    /// for the rest of `tx`.
+    #[instrument(name = "utxos.find_payjoin_candidates", skip_all, err)]
+    pub async fn find_payjoin_candidates(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        keychain_id: KeychainId,
+    ) -> Result<Vec<PayjoinCandidateUtxo>, UtxoError> {
+        self.utxos.find_payjoin_candidates(tx, keychain_id).await
+    }
+
+    /// Reserves UTXOs that a Payjoin proposal spends, so no batch selects them.
+    ///
+    /// Fails without reserving anything if any of them is spent, in a batch or already reserved.
+    #[instrument(name = "utxos.reserve_for_payjoin", skip_all, err)]
+    pub async fn reserve_for_payjoin(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account_id: AccountId,
+        payjoin_session_id: PayjoinSessionId,
+        utxos: &[(KeychainId, OutPoint)],
+    ) -> Result<(), UtxoError> {
+        self.utxos
+            .reserve_for_payjoin(tx, account_id, payjoin_session_id, utxos)
+            .await
+    }
+
+    #[instrument(name = "utxos.release_payjoin_reservation", skip_all, err)]
+    pub async fn release_payjoin_reservation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        payjoin_session_id: PayjoinSessionId,
+    ) -> Result<(), UtxoError> {
+        self.utxos
+            .release_payjoin_reservation(tx, payjoin_session_id)
+            .await
     }
 
     #[instrument(name = "utxos.reserve_utxos_in_batch", skip_all, err)]

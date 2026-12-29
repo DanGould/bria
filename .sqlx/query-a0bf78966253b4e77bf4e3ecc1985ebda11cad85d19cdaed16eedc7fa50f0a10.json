@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE bria_utxos SET payjoin_session_id = NULL, modified_at = NOW()\n               WHERE payjoin_session_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a0bf78966253b4e77bf4e3ecc1985ebda11cad85d19cdaed16eedc7fa50f0a10"
+}
